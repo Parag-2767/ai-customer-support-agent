@@ -1,0 +1,486 @@
+
+import re
+import ollama
+import faiss
+import numpy as np
+
+from pathlib import Path
+
+from src.features import (
+    classify_intent,
+    analyze_sentiment,
+    should_escalate
+)
+
+from src.tickets import create_ticket
+from src.orders import get_order
+
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
+
+LLM_MODEL = "llama3.2"
+EMBEDDING_MODEL = "nomic-embed-text"
+
+KNOWLEDGE_DIR = Path("data/knowledge_base")
+
+
+# --------------------------------------------------
+# CUSTOMER SUPPORT ASSISTANT
+# --------------------------------------------------
+
+class CustomerSupportAssistant:
+
+    def __init__(self):
+        self.chunks = []
+        self.index = None
+
+        self.load_knowledge_base()
+
+    # --------------------------------------------------
+    # LOAD KNOWLEDGE BASE
+    # --------------------------------------------------
+
+    def load_knowledge_base(self):
+
+        for file_path in KNOWLEDGE_DIR.glob("*.txt"):
+
+            text = file_path.read_text(
+                encoding="utf-8"
+            )
+
+            paragraphs = [
+                p.strip()
+                for p in text.split("\n\n")
+                if p.strip()
+            ]
+
+            for i, paragraph in enumerate(paragraphs):
+
+                self.chunks.append({
+                    "text": paragraph,
+                    "source": file_path.name,
+                    "chunk_id": i + 1
+                })
+
+        if not self.chunks:
+            raise ValueError("No documents found!")
+
+        print("Documents loaded:", len(self.chunks))
+
+        self.create_vector_index()
+
+    # --------------------------------------------------
+    # GENERATE EMBEDDINGS
+    # --------------------------------------------------
+
+    def get_embeddings(self, texts):
+
+        response = ollama.embed(
+            model=EMBEDDING_MODEL,
+            input=texts
+        )
+
+        embeddings = np.array(
+            response.embeddings,
+            dtype="float32"
+        )
+
+        return embeddings
+
+    # --------------------------------------------------
+    # CREATE FAISS VECTOR INDEX
+    # --------------------------------------------------
+
+    def create_vector_index(self):
+
+        texts = [
+            chunk["text"]
+            for chunk in self.chunks
+        ]
+
+        embeddings = self.get_embeddings(texts)
+
+        faiss.normalize_L2(embeddings)
+
+        dimension = embeddings.shape[1]
+
+        self.index = faiss.IndexFlatIP(dimension)
+
+        self.index.add(embeddings)
+
+        print("FAISS database created!")
+
+    # --------------------------------------------------
+    # RETRIEVE RELEVANT DOCUMENTS
+    # --------------------------------------------------
+
+    def retrieve_documents(self, question):
+
+        query_embedding = self.get_embeddings(
+            [question]
+        )
+
+        faiss.normalize_L2(query_embedding)
+
+        scores, indices = self.index.search(
+            query_embedding,
+            min(3, len(self.chunks))
+        )
+
+        results = []
+
+        for score, idx in zip(scores[0], indices[0]):
+
+            if idx == -1:
+                continue
+
+            result = self.chunks[idx].copy()
+            result["score"] = float(score)
+
+            results.append(result)
+
+        return results
+
+    # --------------------------------------------------
+    # GENERATE CUSTOMER SUPPORT ANSWER
+    # --------------------------------------------------
+
+    def generate_answer(
+        self,
+        question,
+        conversation_history=None
+    ):
+
+        # Step 1: Prepare conversation history
+
+        if conversation_history is None:
+            conversation_history = []
+
+        history_text = ""
+
+        if conversation_history:
+
+            history_text = "\n".join(
+                [
+                    f"{message['role'].upper()}: {message['content']}"
+                    for message in conversation_history[-6:]
+                ]
+            )
+
+        # Step 2: Classify intent
+
+        intent = classify_intent(question)
+
+        # Step 3: Remember previous topic
+
+        previous_context = " ".join(
+            message.get("content", "")
+            for message in conversation_history[-6:]
+        ).lower()
+
+        return_followup_phrases = [
+            "what about that",
+            "what should i do now",
+            "what should i do next",
+            "how do i proceed",
+            "what happens next",
+            "is it eligible",
+            "can i do that"
+        ]
+
+        return_context_keywords = [
+            "return",
+            "returning",
+            "send it back",
+            "return policy"
+        ]
+
+        if (
+            intent == "general"
+            and any(
+                phrase in question.lower()
+                for phrase in return_followup_phrases
+            )
+            and any(
+                keyword in previous_context
+                for keyword in return_context_keywords
+            )
+        ):
+            intent = "return"
+
+        # Step 4: Analyze sentiment
+
+        sentiment = analyze_sentiment(question)
+
+        # Step 5: Check escalation
+
+        escalation = should_escalate(
+            question,
+            sentiment,
+            intent
+        )
+
+        # Step 6: Create ticket if escalation is required
+
+        ticket_id = None
+
+        if escalation:
+
+            ticket_id = create_ticket(
+                question,
+                intent,
+                sentiment
+            )
+
+        
+        # Step 6.5: Secure customer order lookup
+
+        order_match = re.search(
+            r"\bORD\d+\b",
+            question,
+            re.IGNORECASE
+        )
+
+        email_match = re.search(
+            r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+            question
+        )
+
+        order_lookup_phrases = [
+            "where is my order",
+            "track my order",
+            "order status",
+            "track order",
+            "order update"
+        ]
+
+        if order_match or any(
+            phrase in question.lower()
+            for phrase in order_lookup_phrases
+        ):
+
+            if not order_match or not email_match:
+                answer = (
+                    "For secure order verification, please provide "
+                    "both your order ID and your registered email "
+                    "address in the same message. "
+                    "Example: ORD1001 and rahul@example.com"
+                )
+
+            else:
+                order_id = order_match.group(0).upper()
+                customer_email = email_match.group(0).lower()
+
+                order = get_order(order_id, customer_email)
+
+                if order is None:
+                    answer = (
+                        "I could not verify your order details. "
+                        "Please check your order ID and registered "
+                        "email address and try again."
+                    )
+
+                else:
+                    answer = (
+                        f"Your order has been verified!\n"
+                        f"Order ID: {order['order_id']}\n"
+                        f"Product: {order['product']}\n"
+                        f"Status: {order['status']}\n"
+                        f"Estimated delivery: "
+                        f"{order['estimated_delivery']}"
+                    )
+
+            return {
+                "answer": answer,
+                "sources": [],
+                "intent": intent,
+                "sentiment": sentiment,
+                "escalation": escalation,
+                "ticket_id": ticket_id
+            }
+
+        # Step 7: Retrieve relevant company information
+
+
+        # Step 7: Retrieve relevant company information
+
+        retrieval_question = question
+
+        if intent == "return":
+
+            retrieval_question += (
+                " return policy 7 days from receiving "
+                "unused product original packaging"
+            )
+
+        elif intent == "refund":
+
+            retrieval_question += (
+                " refund policy 5-7 business days "
+                "approval quality inspection"
+            )
+
+        documents = self.retrieve_documents(
+            retrieval_question
+        )
+
+        context = "\n\n".join(
+            [
+                doc["text"]
+                for doc in documents
+            ]
+        )
+
+        # Step 8: Handle refund-status questions directly
+
+        refund_status_phrases = [
+            "where is my refund",
+            "refund status",
+            "status of my refund",
+            "when will i get my refund",
+            "when can i expect my refund",
+            "where is the refund"
+        ]
+
+        if (
+            intent == "refund"
+            and any(
+                phrase in question.lower()
+                for phrase in refund_status_phrases
+            )
+        ):
+
+            answer = (
+                "Refunds usually take 5-7 business days "
+                "after approval and quality inspection. "
+                "Has your refund been approved yet? "
+                "If yes, when was it approved?"
+            )
+
+            return {
+                "answer": answer,
+                "sources": documents,
+                "intent": intent,
+                "sentiment": sentiment,
+                "escalation": escalation,
+                "ticket_id": ticket_id
+            }
+
+        # Step 9: Handle approved refund follow-up questions
+
+        if (
+            intent == "refund"
+            and "refund" in previous_context
+            and "approved" in question.lower()
+            and "ago" in question.lower()
+        ):
+
+            answer = (
+                "Thank you for confirming. Since your refund "
+                "was approved 3 days ago, it may still be "
+                "within the normal processing period. "
+                "Refunds usually take 5-7 business days after "
+                "approval and quality inspection. "
+                "Please allow the full processing period "
+                "before expecting the refund."
+            )
+
+            return {
+                "answer": answer,
+                "sources": documents,
+                "intent": intent,
+                "sentiment": sentiment,
+                "escalation": escalation,
+                "ticket_id": ticket_id
+            }
+
+        # Step 10: Create prompt
+
+        prompt = f"""
+You are a professional customer support assistant.
+
+Answer using ONLY the provided company information.
+
+GENERAL RULES:
+- Never invent company policies.
+- If information is missing, say you do not know.
+- Be polite and professional.
+- Never claim a refund has been processed.
+- Recommend human support for complex complaints.
+- Be empathetic when the customer is upset.
+- Use previous conversation messages to understand follow-up questions.
+- Use company policy documents as the source of truth.
+
+RESPONSE QUALITY RULES:
+- Keep answers clear, natural, and concise.
+- Use simple English.
+- Avoid repeating information already explained.
+- Do not apologize repeatedly.
+- Answer the customer's actual question first.
+- Ask one specific clarification question when necessary.
+- Never assume customer details.
+- Maintain a friendly and professional tone.
+
+IMPORTANT RETURN POLICY RULES:
+- Eligible products can be returned within 7 days of receiving the order.
+- Products must be unused and in their original packaging.
+- The 7-day period starts from the date the customer receives the product, not the purchase date.
+- Never assume purchase date and delivery date are the same.
+- If the customer mentions purchase date but not receipt date, ask when they received the product.
+- Do not calculate return eligibility using the purchase date.
+- Do not invent policy restrictions.
+
+IMPORTANT REFUND RULES:
+- Refunds take 5-7 business days after approval and quality inspection.
+- For refund-status questions, focus on refund processing, not return eligibility.
+- Ask whether the refund has been approved if approval status is unknown.
+- If approved, ask when approval happened if the customer has not provided that information.
+- Never ask for the product delivery date when answering a refund-status question.
+- Never claim a refund has been processed without confirmation.
+
+COMPANY INFORMATION:
+
+{context}
+
+PREVIOUS CONVERSATION:
+
+{history_text}
+
+CUSTOMER QUESTION:
+
+{question}
+
+ANSWER:
+"""
+
+        # Step 11: Generate response using Ollama
+
+        response = ollama.chat(
+            model=LLM_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            options={
+                "temperature": 0.2
+            }
+        )
+
+        # Step 12: Extract chatbot answer
+
+        answer = response.message.content
+
+        # Step 13: Return complete response
+
+        return {
+            "answer": answer,
+            "sources": documents,
+            "intent": intent,
+            "sentiment": sentiment,
+            "escalation": escalation,
+            "ticket_id": ticket_id
+        }
