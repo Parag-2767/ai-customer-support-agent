@@ -1,10 +1,12 @@
 
+import os
 import re
 import ollama
 import faiss
 import numpy as np
 
 from pathlib import Path
+from fastembed import TextEmbedding
 
 from src.features import (
     classify_intent,
@@ -23,6 +25,13 @@ from src.orders import get_order
 LLM_MODEL = "llama3.2"
 EMBEDDING_MODEL = "nomic-embed-text"
 
+CLOUD_LLM_MODEL = os.getenv(
+    "OLLAMA_CLOUD_MODEL",
+    "gemma4:31b"
+)
+
+FASTEMBED_MODEL = "BAAI/bge-small-en-v1.5"
+
 KNOWLEDGE_DIR = Path("data/knowledge_base")
 
 
@@ -33,8 +42,38 @@ KNOWLEDGE_DIR = Path("data/knowledge_base")
 class CustomerSupportAssistant:
 
     def __init__(self):
+
         self.chunks = []
         self.index = None
+
+        # Check whether an Ollama Cloud API key exists.
+        self.api_key = os.getenv("OLLAMA_API_KEY")
+
+        self.cloud_mode = bool(self.api_key)
+
+        if self.cloud_mode:
+
+            print("Using Ollama Cloud.")
+
+            self.ollama_client = ollama.Client(
+                host="https://ollama.com",
+                headers={
+                    "Authorization": f"Bearer {self.api_key}"
+                }
+            )
+
+            # Lightweight embedding model for cloud deployment.
+            self.embedding_model = TextEmbedding(
+                model_name=FASTEMBED_MODEL
+            )
+
+        else:
+
+            print("Using local Ollama.")
+
+            self.ollama_client = ollama.Client()
+
+            self.embedding_model = None
 
         self.load_knowledge_base()
 
@@ -77,17 +116,26 @@ class CustomerSupportAssistant:
 
     def get_embeddings(self, texts):
 
-        response = ollama.embed(
+        if self.cloud_mode:
+
+            embeddings = list(
+                self.embedding_model.embed(texts)
+            )
+
+            return np.array(
+                embeddings,
+                dtype="float32"
+            )
+
+        response = self.ollama_client.embed(
             model=EMBEDDING_MODEL,
             input=texts
         )
 
-        embeddings = np.array(
+        return np.array(
             response.embeddings,
             dtype="float32"
         )
-
-        return embeddings
 
     # --------------------------------------------------
     # CREATE FAISS VECTOR INDEX
@@ -234,7 +282,6 @@ class CustomerSupportAssistant:
                 sentiment
             )
 
-        
         # Step 6.5: Secure customer order lookup
 
         order_match = re.search(
@@ -262,6 +309,7 @@ class CustomerSupportAssistant:
         ):
 
             if not order_match or not email_match:
+
                 answer = (
                     "For secure order verification, please provide "
                     "both your order ID and your registered email "
@@ -270,12 +318,17 @@ class CustomerSupportAssistant:
                 )
 
             else:
+
                 order_id = order_match.group(0).upper()
                 customer_email = email_match.group(0).lower()
 
-                order = get_order(order_id, customer_email)
+                order = get_order(
+                    order_id,
+                    customer_email
+                )
 
                 if order is None:
+
                     answer = (
                         "I could not verify your order details. "
                         "Please check your order ID and registered "
@@ -283,6 +336,7 @@ class CustomerSupportAssistant:
                     )
 
                 else:
+
                     answer = (
                         f"Your order has been verified!\n"
                         f"Order ID: {order['order_id']}\n"
@@ -300,9 +354,6 @@ class CustomerSupportAssistant:
                 "escalation": escalation,
                 "ticket_id": ticket_id
             }
-
-        # Step 7: Retrieve relevant company information
-
 
         # Step 7: Retrieve relevant company information
 
@@ -457,8 +508,13 @@ ANSWER:
 
         # Step 11: Generate response using Ollama
 
-        response = ollama.chat(
-            model=LLM_MODEL,
+        if self.cloud_mode:
+            model = CLOUD_LLM_MODEL
+        else:
+            model = LLM_MODEL
+
+        response = self.ollama_client.chat(
+            model=model,
             messages=[
                 {
                     "role": "user",

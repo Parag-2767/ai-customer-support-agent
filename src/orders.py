@@ -81,3 +81,42 @@ def get_order(order_id, customer_email):
         order = cursor.fetchone()
 
         return dict(order) if order else None
+def initialize_demo_orders():
+    """Create demo orders if they do not already exist."""
+
+    create_orders_table()
+
+    demo_orders = [
+        (
+            "ORD1001",
+            "Rahul",
+            "Laptop",
+            "Shipped",
+            "2026-12-20",
+            "rahul@example.com"
+        ),
+        (
+            "ORD1002",
+            "Priya",
+            "Headphones",
+            "Processing",
+            "2026-12-22",
+            "priya@example.com"
+        ),
+        (
+            "ORD1003",
+            "Amit",
+            "Smartphone",
+            "Delivered",
+            "2026-12-15",
+            "amit@example.com"
+        )
+    ]
+
+    with sqlite3.connect(DB_PATH) as connection:
+        connection.executemany("""
+            INSERT OR IGNORE INTO orders
+            (order_id, customer_name, product, status,
+             estimated_delivery, customer_email)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, demo_orders)
