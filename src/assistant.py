@@ -447,6 +447,106 @@ class CustomerSupportAssistant:
                 "ticket_id": ticket_id
             }
 
+        # Step 10: Handle common FAQs without using Ollama Cloud
+
+        question_lower = question.lower().strip()
+
+        faq_answer = None
+
+        # Delivery policy
+        if any(phrase in question_lower for phrase in [
+            "delivery time",
+            "how long does delivery take",
+            "when will my order arrive",
+            "shipping time",
+            "standard delivery",
+            "express delivery"
+        ]):
+            faq_answer = (
+                "Our standard delivery takes 3-5 business days. "
+                "Express delivery takes 1-2 business days."
+            )
+
+        # Return policy
+        elif any(phrase in question_lower for phrase in [
+            "return policy",
+            "how can i return",
+            "how do i return",
+            "return a product",
+            "return an item",
+            "can i return"
+        ]):
+            faq_answer = (
+                "You can return eligible products within 7 days "
+                "of receiving your order. Products must be unused "
+                "and in their original packaging."
+            )
+
+        # Refund policy
+        elif any(phrase in question_lower for phrase in [
+            "refund policy",
+            "how long does refund take",
+            "how long will my refund take",
+            "refund processing time"
+        ]):
+            faq_answer = (
+                "Refunds usually take 5-7 business days after "
+                "approval and quality inspection."
+            )
+
+        # Cancellation policy
+        elif any(phrase in question_lower for phrase in [
+            "cancel my order",
+            "order cancellation",
+            "cancellation policy",
+            "can i cancel",
+            "how do i cancel"
+        ]):
+            faq_answer = (
+                "Orders can be cancelled before shipment. "
+                "If your order has already shipped, please follow "
+                "our return process."
+            )
+
+        # Damaged product policy
+        elif any(phrase in question_lower for phrase in [
+            "damaged product",
+            "product is damaged",
+            "received damaged",
+            "broken product",
+            "wrong product"
+        ]):
+            faq_answer = (
+                "If you receive a damaged or incorrect product, "
+                "please contact our support team with your order ID "
+                "and photos. Our team will review your case for a "
+                "possible replacement or refund."
+            )
+
+        # Human support policy
+        elif any(phrase in question_lower for phrase in [
+            "contact support",
+            "customer support hours",
+            "support working hours",
+            "speak to a human",
+            "talk to an agent"
+        ]):
+            faq_answer = (
+                "Our support team is available Monday to Saturday, "
+                "9 AM to 6 PM. Our team can help with unresolved "
+                "or complex issues."
+            )
+
+        if faq_answer:
+            return {
+                "answer": faq_answer,
+                "sources": documents,
+                "intent": intent,
+                "sentiment": sentiment,
+                "escalation": escalation,
+                "ticket_id": ticket_id
+            }
+
         # Step 10: Create prompt
 
         prompt = f"""
